@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BamDummy</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #10141c;
+      --panel: #1a2130;
+      --line: #2c3648;
+      --text: #e7edf5;
+      --muted: #93a0b5;
+      --accent: #7dce6a;
+      --warn: #e0b15a;
+      --bad: #e06b6b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 15px/1.45 "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 16px 22px;
+      border-bottom: 1px solid var(--line);
+    }
+    header h1 { margin: 0; font-size: 20px; letter-spacing: 0.02em; }
+    header p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+    button, input, select {
+      font: inherit;
+      color: var(--text);
+      background: #121820;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 7px 10px;
+    }
+    button { cursor: pointer; background: #243044; }
+    button.primary { background: #2f6b32; border-color: #3d8a42; }
+    button.danger { background: #6b2f2f; border-color: #8a3d3d; }
+    main { display: grid; grid-template-columns: 280px 1fr; min-height: calc(100vh - 69px); }
+    aside { border-right: 1px solid var(--line); padding: 14px; }
+    .printer {
+      width: 100%;
+      text-align: left;
+      margin-bottom: 8px;
+      padding: 10px 12px;
+    }
+    .printer.active { border-color: var(--accent); }
+    .printer small { display: block; color: var(--muted); }
+    section { padding: 18px 22px 40px; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+    .tabs button.active { border-color: var(--accent); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+    label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 13px; }
+    .banner { padding: 10px 12px; border-radius: 8px; background: #3a2a22; color: var(--warn); margin-bottom: 12px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    .log { font-family: Consolas, monospace; font-size: 12px; white-space: pre-wrap; }
+    .bar { height: 10px; background: #121820; border-radius: 99px; overflow: hidden; margin: 8px 0 14px; }
+    .bar span { display: block; height: 100%; background: var(--accent); }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 16px; }
+    .hidden { display: none; }
+    a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>BamDummy</h1>
+      <p>A1 mini printers, no AMS. Tasks stay on disk.</p>
+    </div>
+    <button id="add" class="primary" type="button">Add printer</button>
+  </header>
+  <main>
+    <aside id="list"></aside>
+    <section id="detail">
+      <p>Select a printer.</p>
+    </section>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let printers = [];
+    let selected = null;
+    let snap = null;
+    let socket = null;
+    let tab = "control";
+    let viewKey = "";
+
+    function printerStatus(printer) {
+      return `${printer.host} · ${printer.gcode_state} ${printer.mc_percent}%`;
+    }
+
+    function makePrinterButton(printer) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.append(document.createElement("strong"), document.createElement("small"));
+      button.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0) return;
+        button.setPointerCapture(event.pointerId);
+      });
+      button.addEventListener("pointerup", (event) => {
+        if (event.button !== 0) return;
+        select(button.dataset.id);
+      });
+      fillPrinterButton(button, printer);
+      return button;
+    }
+
+    function fillPrinterButton(button, printer) {
+      button.dataset.id = printer.id;
+      button.className = "printer" + (printer.id === selected ? " active" : "");
+      const name = button.querySelector("strong");
+      const status = button.querySelector("small");
+      if (name.textContent !== printer.name) name.textContent = printer.name;
+      const nextStatus = printerStatus(printer);
+      if (status.textContent !== nextStatus) status.textContent = nextStatus;
+    }
+
+    let listHeld = false;
+
+    function bindListHold() {
+      const list = $("list");
+      if (list.dataset.holdBound) return;
+      list.dataset.holdBound = "1";
+      list.addEventListener("pointerdown", (event) => {
+        if (event.target.closest(".printer")) listHeld = true;
+      });
+      const release = () => { listHeld = false; };
+      window.addEventListener("pointerup", release);
+      window.addEventListener("pointercancel", release);
+    }
+
+    function syncPrinterList() {
+      bindListHold();
+      const list = $("list");
+      if (listHeld || list.querySelector(".printer:active")) return;
+      const current = [...list.querySelectorAll(":scope > .printer")];
+      const byId = new Map(current.map((button) => [button.dataset.id, button]));
+      const ordered = printers.map((printer) => {
+        const button = byId.get(printer.id) || makePrinterButton(printer);
+        byId.delete(printer.id);
+        return button;
+      });
+      const sameOrder = current.length === ordered.length && current.every((button, index) => button === ordered[index]);
+      if (!sameOrder) {
+        for (const button of ordered) list.appendChild(button);
+        for (const button of byId.values()) button.remove();
+      }
+      printers.forEach((printer, index) => fillPrinterButton(ordered[index], printer));
+    }
+
+    async function refreshList() {
+      printers = await (await fetch("/api/printers")).json();
+      syncPrinterList();
+      if (!selected && printers.length) select(printers[0].id);
+    }
+
+    function select(id) {
+      selected = id;
+      if (socket) socket.close();
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      socket = new WebSocket(`${proto}://${location.host}/api/ws/${id}`);
+      socket.onmessage = (event) => {
+        snap = JSON.parse(event.data);
+        render();
+        refreshListSilent();
+      };
+      refreshList();
+    }
+
+    async function refreshListSilent() {
+      printers = await (await fetch("/api/printers")).json();
+      syncPrinterList();
+    }
+
+    function render() {
+      if (!snap || snap.id !== selected) return;
+      const key = `${selected}:${tab}`;
+      if (viewKey !== key || !$("panel")) {
+        viewKey = key;
+        paintDetail();
+        return;
+      }
+      updateChrome();
+      refreshPassivePanel();
+    }
+
+    function paintDetail() {
+      const root = $("detail");
+      root.innerHTML = `
+        <div id="banner" class="banner hidden"></div>
+        <h2 id="title"></h2>
+        <p id="status-line"></p>
+        <div class="bar"><span id="bar"></span></div>
+        <div class="tabs">
+          ${["control", "tasks", "log", "settings"].map((name) => `<button type="button" data-tab="${name}" class="${tab === name ? "active" : ""}">${name}</button>`).join("")}
+        </div>
+        <div id="panel"></div>`;
+      root.querySelectorAll("[data-tab]").forEach((button) => {
+        button.onclick = () => { tab = button.dataset.tab; render(); };
+      });
+      const panel = $("panel");
+      if (tab === "control") panel.innerHTML = controlHtml(snap.state);
+      if (tab === "tasks") panel.innerHTML = tasksHtml(snap.tasks || []);
+      if (tab === "log") panel.innerHTML = logHtml(snap.log || []);
+      if (tab === "settings") panel.innerHTML = settingsHtml(snap);
+      wire(panel);
+      updateChrome();
+    }
+
+    function updateChrome() {
+      const state = snap.state;
+      const banner = $("banner");
+      if (banner) {
+        banner.textContent = snap.bind_error || "";
+        banner.className = snap.bind_error ? "banner" : "banner hidden";
+      }
+      if ($("title")) $("title").textContent = snap.name;
+      if ($("status-line")) {
+        $("status-line").textContent = `${snap.host} · ${snap.serial} · ${state.gcode_state} · ${state.mc_percent}%`;
+      }
+      if ($("bar")) $("bar").style.width = `${state.mc_percent}%`;
+      const readout = $("readout");
+      if (readout) {
+        readout.textContent = `Nozzle ${state.nozzle_temper}° → ${state.nozzle_target_temper}° / bed ${state.bed_temper}° → ${state.bed_target_temper}° · external spool ${state.spool.type} ${state.spool.color} · tray ${state.tray_now} · file ${state.gcode_file || "—"}`;
+      }
+    }
+
+    function refreshPassivePanel() {
+      const panel = $("panel");
+      if (!panel || panel.contains(document.activeElement)) return;
+      if (tab === "log") panel.innerHTML = logHtml(snap.log || []);
+      if (tab === "tasks") {
+        panel.innerHTML = tasksHtml(snap.tasks || []);
+        wire(panel);
+      }
+    }
+
+    function logHtml(lines) {
+      return `<div class="log">${lines.map((line) => escapeHtml(`${line.ts}  ${line.source}  ${line.summary}`)).join("\n")}</div>`;
+    }
+
+    function controlHtml(state) {
+      return `
+        <div class="row">
+          <button data-act="pause">Pause</button>
+          <button data-act="resume">Resume</button>
+          <button data-act="stop">Stop</button>
+          <button data-act="fail" class="danger">Fail</button>
+          <button data-act="clear_error">Clear error</button>
+        </div>
+        <div class="grid">
+          <label>Nozzle °C<input id="nozzle" type="number" value="${state.nozzle_target_temper}"></label>
+          <label>Bed °C<input id="bed" type="number" value="${state.bed_target_temper}"></label>
+          <label>Speed 1–4<input id="speed" type="number" min="1" max="4" value="${state.spd_lvl}"></label>
+          <label>Progress %<input id="progress" type="number" min="0" max="100" value="${state.mc_percent}"></label>
+          <label>Light<select id="light"><option value="on" ${state.light_on ? "selected" : ""}>on</option><option value="off" ${state.light_on ? "" : "selected"}>off</option></select></label>
+          <label>print_error hex<input id="error" value="${state.print_error ? state.print_error.toString(16) : ""}"></label>
+        </div>
+        <div class="row">
+          <button data-act="temps" class="primary">Set temperatures</button>
+          <button data-act="speed">Set speed</button>
+          <button data-act="progress">Set progress</button>
+          <button data-act="light">Set light</button>
+          <button data-act="error">Inject error</button>
+        </div>
+        <p id="readout"></p>`;
+    }
+
+    function tasksHtml(tasks) {
+      if (!tasks.length) return "<p>No stored tasks yet. A 3MF is copied here when a project_file command is accepted.</p>";
+      const rows = tasks.map((task) => `<tr>
+        <td>${escapeHtml(task.filename)}</td>
+        <td>${escapeHtml(task.state)} ${task.percent || 0}%</td>
+        <td>${escapeHtml(task.plate || "")}</td>
+        <td>${escapeHtml(task.started_at || "")}</td>
+        <td><a href="/api/printers/${encodeURIComponent(selected)}/tasks/${encodeURIComponent(task.id)}/file">Download</a>
+        <button data-del="${escapeHtml(task.id)}" class="danger" type="button">Delete</button></td>
+      </tr>`).join("");
+      return `<table><thead><tr><th>File</th><th>State</th><th>Plate</th><th>Started</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+    }
+
+    function settingsHtml(printer) {
+      const ports = printer.ports;
+      const spool = printer.spool;
+      return `
+        <div class="grid">
+          <label>Name<input id="s-name" value="${escapeAttr(printer.name)}"></label>
+          <label>Enabled<select id="s-enabled"><option value="true" ${printer.enabled ? "selected" : ""}>yes</option><option value="false" ${printer.enabled ? "" : "selected"}>no</option></select></label>
+          <label>Serial<input id="s-serial" value="${escapeAttr(printer.serial)}"></label>
+          <label>Access code<input id="s-code" value="${escapeAttr(printer.access_code)}"></label>
+          <label>Host<input id="s-host" value="${escapeAttr(printer.host)}"></label>
+          <label>Simulate seconds<input id="s-sim" type="number" value="${printer.simulate_seconds}"></label>
+          <label>Wi-Fi<input id="s-wifi" value="${escapeAttr(printer.wifi_signal)}"></label>
+          <label>Nozzle diameter<input id="s-dia" value="${escapeAttr(printer.nozzle_diameter)}"></label>
+          <label>Nozzle type<input id="s-ntype" value="${escapeAttr(printer.nozzle_type)}"></label>
+          <label>MQTT<input id="s-mqtt" type="number" value="${ports.mqtt}"></label>
+          <label>FTP<input id="s-ftp" type="number" value="${ports.ftp}"></label>
+          <label>Camera<input id="s-cam" type="number" value="${ports.camera}"></label>
+          <label>SSDP<input id="s-ssdp" type="number" value="${ports.ssdp}"></label>
+          <label>Passive start<input id="s-pasv" type="number" value="${ports.passive_start}"></label>
+          <label>Spool type<input id="s-spool" value="${escapeAttr(spool.type)}"></label>
+          <label>Spool color<input id="s-color" value="${escapeAttr(spool.color)}"></label>
+          <label>Nozzle temp<input id="s-nt" type="number" value="${spool.nozzle_temp}"></label>
+          <label>Bed temp<input id="s-bt" type="number" value="${spool.bed_temp}"></label>
+        </div>
+        <div class="row">
+          <button id="save" class="primary" type="button">Save</button>
+          <button id="remove" class="danger" type="button">Remove printer</button>
+        </div>`;
+    }
+
+    function wire(panel) {
+      panel.querySelectorAll("[data-act]").forEach((button) => {
+        button.onclick = () => sendControl(button.dataset.act);
+      });
+      panel.querySelectorAll("[data-del]").forEach((button) => {
+        button.onclick = async () => {
+          await fetch(`/api/printers/${selected}/tasks/${button.dataset.del}`, { method: "DELETE" });
+        };
+      });
+      const save = panel.querySelector("#save");
+      if (save) save.onclick = saveSettings;
+      const remove = panel.querySelector("#remove");
+      if (remove) remove.onclick = removePrinter;
+    }
+
+    async function sendControl(action) {
+      const body = { action };
+      if (action === "temps") {
+        body.nozzle = Number($("nozzle").value);
+        body.bed = Number($("bed").value);
+      }
+      if (action === "speed") body.level = Number($("speed").value);
+      if (action === "progress") body.percent = Number($("progress").value);
+      if (action === "light") body.on = $("light").value === "on";
+      if (action === "error") body.print_error = $("error").value || "0";
+      await fetch(`/api/printers/${selected}/control`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    }
+
+    async function saveSettings() {
+      const body = {
+        name: $("s-name").value,
+        enabled: $("s-enabled").value === "true",
+        serial: $("s-serial").value,
+        access_code: $("s-code").value,
+        host: $("s-host").value,
+        simulate_seconds: Number($("s-sim").value),
+        wifi_signal: $("s-wifi").value,
+        nozzle_diameter: $("s-dia").value,
+        nozzle_type: $("s-ntype").value,
+        ports: {
+          mqtt: Number($("s-mqtt").value),
+          ftp: Number($("s-ftp").value),
+          camera: Number($("s-cam").value),
+          ssdp: Number($("s-ssdp").value),
+          passive_start: Number($("s-pasv").value),
+        },
+        spool: {
+          type: $("s-spool").value,
+          color: $("s-color").value,
+          nozzle_temp: Number($("s-nt").value),
+          bed_temp: Number($("s-bt").value),
+          nozzle_temp_min: snap.spool.nozzle_temp_min,
+          nozzle_temp_max: snap.spool.nozzle_temp_max,
+          tray_info_idx: snap.spool.tray_info_idx || "",
+        },
+      };
+      const response = await fetch(`/api/printers/${selected}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) alert(await response.text());
+      await refreshList();
+    }
+
+    async function removePrinter() {
+      await fetch(`/api/printers/${selected}`, { method: "DELETE" });
+      selected = null;
+      snap = null;
+      viewKey = "";
+      $("detail").innerHTML = "<p>Select a printer.</p>";
+      await refreshList();
+    }
+
+    $("add").onclick = async () => {
+      const response = await fetch("/api/printers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "A1 mini", enabled: false }),
+      });
+      const created = await response.json();
+      await refreshList();
+      select(created.id);
+      tab = "settings";
+    };
+
+    function escapeHtml(value) {
+      return String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+    }
+    function escapeAttr(value) { return escapeHtml(value); }
+
+    refreshList();
+  </script>
+</body>
+</html>

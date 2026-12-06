@@ -1,0 +1,56 @@
+web:
+  host: 127.0.0.1
+  port: 8090
+printers:
+- id: mini-1
+  enabled: true
+  name: DumA1m-001
+  serial: 03000A000000001
+  access_code: '12345678'
+  host: 192.168.96.1
+  model: N1
+  product_name: A1 mini
+  nozzle_diameter: '0.4'
+  nozzle_type: stainless_steel
+  simulate_seconds: 30
+  wifi_signal: -44dBm
+  ports:
+    mqtt: 8883
+    ftp: 990
+    camera: 6000
+    ssdp: 2021
+    passive_start: 50000
+  spool:
+    type: PLA
+    color: FFAF3FFF
+    nozzle_temp: 240
+    bed_temp: 65
+    nozzle_temp_min: 190
+    nozzle_temp_max: 240
+    tray_info_idx: ''
+- id: mini-2
+  enabled: true
+  name: DumA1m-002
+  serial: 03000A000000002
+  access_code: '12345678'
+  host: 192.168.1.83
+  model: N1
+  product_name: A1 mini
+  nozzle_diameter: '0.4'
+  nozzle_type: stainless_steel
+  simulate_seconds: 30
+  wifi_signal: -44dBm
+  ports:
+    mqtt: 8883
+    ftp: 990
+    camera: 6000
+    ssdp: 2021
+    passive_start: 50100
+  spool:
+    type: PLA
+    color: FFAF3FFF
+    nozzle_temp: 240
+    bed_temp: 65
+    nozzle_temp_min: 190
+    nozzle_temp_max: 240
+    tray_info_idx: ''
